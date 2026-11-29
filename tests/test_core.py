@@ -1262,6 +1262,10 @@ class LeakTest(unittest.TestCase):
         self.assertEqual(self.kinds("Dana <dana@real-mail.example.net>"), ["own-email"])
         self.assertEqual(self.kinds("see /home/dana/projects"), ["home-path"])
         self.assertEqual(self.kinds("http://192.168.1.20:8006 and pve.local"), ["private-address", "internal-host"])
+        self.assertEqual(self.kinds("see `settings.local.json`."), [])
+        for text in ("settings.local", "http://settings.local.json", "my-settings.local.json", "settings.local.json:8080",
+                     "settings.local.json and settings.local"):
+            self.assertIn("internal-host", self.kinds(text), text)
 
     def test_leaves_public_things_alone(self):
         for text in ("https://github.com/dana/x", "root@pam!automation", "commit 25cd9b7f51af22f3669200591f28d7438997f603"):

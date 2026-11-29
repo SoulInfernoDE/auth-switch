@@ -36,6 +36,8 @@ _PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 _INTERNAL_HOST = re.compile(r"\b[\w-]+(?:\.[\w-]+)*\.(?:local|lan|internal|intranet|home\.arpa)\b", re.IGNORECASE)
+# The standard settings file name looks like a ".local" host; only this exact file name is exempt.
+_LOCAL_SETTINGS_FILE = re.compile(r"(?<![\w.@-])(?<!//)settings\.local\.json(?![\w:-]|\.\w)")
 _ATTRIBUTION = re.compile(r"^\W*(?:co-authored-by|generated (?:with|by)|signed-off-by)\b", re.IGNORECASE)
 _PLACEHOLDER_MAIL = re.compile(r"noreply|@(?:[\w-]+\.)*example\.(?:com|org|net)$|\.(?:invalid|test|example)$", re.IGNORECASE)
 
@@ -231,7 +233,7 @@ def scan_line(line: str, where: str, context: Context) -> list[Finding]:
             continue
         if address.is_private and not address.is_loopback and not address.is_unspecified:
             add("private-address", REVIEW, match.group(0), _("An address from a private network."))
-    for match in _INTERNAL_HOST.finditer(line):
+    for match in _INTERNAL_HOST.finditer(_LOCAL_SETTINGS_FILE.sub("", line)):
         add("internal-host", REVIEW, match.group(0), _("A host name from an internal network."))
     if context.restricted_terms is not None:
         term = context.restricted_terms.search(line)
