@@ -1,8 +1,8 @@
+<h1 align="center">Auth-Switch</h1>
+
 <p align="center">
   <img src="authswitch/icons/hicolor/scalable/apps/dev.authswitch.AuthSwitch.svg" width="128" alt="Auth-Switch-Logo">
 </p>
-
-<h1 align="center">Auth-Switch</h1>
 
 <p align="center">
   Mit einem Klick zwischen Proxmox-VE-, Synology-DSM- und Docker-Hub-Konten wechseln.<br>
