@@ -12,7 +12,7 @@ from .i18n import _
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="auth-switch", description=_("Switch between Proxmox VE and Synology DSM accounts."))
+    parser = argparse.ArgumentParser(prog="auth-switch", description=_("Switch between Proxmox VE, Synology DSM and Docker Hub accounts."))
     parser.add_argument("--version", action="version", version=f"auth-switch {__version__}")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("gui", help=_("open the window (default)"))
@@ -26,6 +26,8 @@ def main(argv: list[str] | None = None) -> int:
                      help=_("use the active Synology DSM account: the program gets a session of its own, signed out afterwards"))
     run.add_argument("--password", action="store_true",
                      help=_("with --synology: also hand over the DSM password, for tools that sign in themselves"))
+    run.add_argument("--docker-hub", action="store_true",
+                     help=_("use the active Docker Hub account: the program finds a read-only sign-in as docker, podman and skopeo expect it"))
     run.add_argument("program", nargs=argparse.REMAINDER)
     check = commands.add_parser("leak-check", help=_("check files or a git working copy for private data"))
     check.add_argument("paths", nargs="*")
@@ -43,6 +45,12 @@ def main(argv: list[str] | None = None) -> int:
             program = args.program[1:] if args.program[:1] == ["--"] else args.program
             if not program:
                 parser.error(_("exec needs a command, for example: auth-switch exec -- terraform plan"))
+            if args.docker_hub:
+                if args.synology or args.password or args.hostname:
+                    parser.error(_("--docker-hub goes with no other option"))
+                from . import dockerhub
+
+                return dockerhub.run(program)
             if args.synology:
                 from . import synology
 

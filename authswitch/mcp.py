@@ -1,4 +1,4 @@
-"""Minimal MCP server (stdio transport) for Proxmox VE and Synology DSM accounts.
+"""Minimal MCP server (stdio transport) for Proxmox VE, Synology DSM and Docker Hub accounts.
 
 Implements just the parts of the Model Context Protocol that a tool-only
 server needs, so no third-party SDK is required.
@@ -150,6 +150,16 @@ TOOLS = [
         "annotations": {"readOnlyHint": False, "destructiveHint": True},
     },
     {
+        "name": "list_dockerhub_accounts",
+        "description": _(
+            "List the Docker Hub accounts Auth-Switch keeps, which one is active and when its token expires. Docker "
+            "Hub is not contacted. Tokens and image names are never returned, and there are no tools that push, "
+            "change or delete anything on Docker Hub."
+        ),
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
         "name": "check_for_leaks",
         "description": _(
             "Check content for private data before it is published: secrets of the Proxmox VE and Synology DSM accounts, other "
@@ -274,6 +284,10 @@ def _call_tool(name: str, arguments: dict) -> object:
         return core.api(method, text.get("path", ""), params, host)
     if name == "list_synology_accounts":
         return {"accounts": core.describe_accounts(kind=core.SYNOLOGY)}
+    if name == "list_dockerhub_accounts":
+        listed = core.describe_accounts(kind=core.DOCKERHUB)
+        found = expiry_notices([{**account, "token_id": account["user"]} for account in listed])
+        return {"accounts": listed, **({"notices": found} if found else {})}
     if name == "switch_synology_account":
         if not text.get("user"):
             raise core.AuthError(_("'user' is required"))

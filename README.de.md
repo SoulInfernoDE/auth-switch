@@ -5,7 +5,7 @@
 <h1 align="center">Auth-Switch</h1>
 
 <p align="center">
-  Mit einem Klick zwischen Proxmox-VE- und Synology-DSM-Konten wechseln.<br>
+  Mit einem Klick zwischen Proxmox-VE-, Synology-DSM- und Docker-Hub-Konten wechseln.<br>
   <a href="README.md">English</a> · <b>Deutsch</b>
 </p>
 
@@ -25,6 +25,8 @@ mitgelieferten MCP-Server. Auth-Switch basiert auf
 - Auch Synology-DSM-Konten: ein DSM-Benutzer mit Passwort, Zwei-Faktor-Anmeldung
   nur einmal abgefragt, DSM-Version und Modell auf einen Blick und Werkzeuge
   für die DSM-Web-API im MCP-Server
+- Docker-Hub-Konten mit einem Token, das ausschließlich lesen darf; jedes andere
+  Token wird abgelehnt (siehe [Docker-Hub-Konten](#docker-hub-konten))
 - Findet beim Hinzufügen eines Kontos Proxmox-VE-Server in deinen lokalen Netzen
 - Zeigt pro Konto, ob das Token noch funktioniert, die Proxmox-VE-Version und
   wie lange das Token gültig ist – sein eigenes Ablaufdatum oder das seines
@@ -65,14 +67,14 @@ Schlüsselbund (GNOME Keyring, KWallet o. Ä.).
 [Release-Seite](../../releases) herunterladen und installieren:
 
 ```bash
-sudo apt install ./auth-switch_0.4.14_all.deb
+sudo apt install ./auth-switch_0.5.0_all.deb
 ```
 
 **Andere Distributionen** – PyGObject, GTK 4, libadwaita und libsecret über den
 Paketmanager installieren, dann:
 
 ```bash
-pipx install --system-site-packages auth_switch-0.4.14-py3-none-any.whl
+pipx install --system-site-packages auth_switch-0.5.0-py3-none-any.whl
 ```
 
 ## Konto hinzufügen
@@ -118,6 +120,29 @@ selbstsignierte Zertifikat von DSM wird wie das von Proxmox VE festgelegt.
 Jedes Konto zeigt DSM-Version und Modell; sein Menü öffnet die Weboberfläche,
 nimmt ein neues Passwort entgegen oder entfernt das Konto – dabei verschwindet
 auch das Geräte-Token.
+
+## Docker-Hub-Konten
+
+Ein persönliches Zugriffstoken von Docker Hub gilt für **alle** Repositories
+seines Kontos, auch für private, und lässt sich nicht auf eines begrenzen.
+Auth-Switch nimmt deshalb nur Tokens an, die ausschließlich lesen dürfen
+(`Read-only` oder `Public Read-only`). Was auch schiefgeht: Mit ihnen lässt sich
+auf Docker Hub nichts überschreiben, löschen oder öffentlich stellen.
+
+Als Serverart **Docker Hub** wählen und Benutzername, Token, ein Image dieses
+Kontos und auf Wunsch das Ablaufdatum eingeben. Vor dem Speichern und vor jeder
+Benutzung fragt Auth-Switch den Anmeldedienst von Docker Hub (`auth.docker.io`),
+was das Token mit diesem Image tun dürfte. Lautet die Antwort nicht „pull“ und
+sonst nichts, wird das Token abgelehnt; Passwörter und andere Arten von Tokens
+werden abgelehnt, bevor etwas gesendet wird. Das Image selbst, die Registry und
+die Docker-Hub-API werden nicht angesprochen. Ist das Token `Public Read-only`,
+ein öffentliches Image angeben.
+
+Token und Image-Name liegen ausschließlich im System-Schlüsselbund. Ein Token
+mit `Read-only` kann private Images trotzdem lesen; gib ihm daher eine kurze
+Laufzeit und entferne es, wenn du es nicht mehr brauchst. Auth-Switch hat keine
+Funktion, die auf Docker Hub etwas hochlädt, löscht oder ändert, weder im
+Fenster noch im MCP-Server.
 
 ## Berechtigungen
 
@@ -317,6 +342,7 @@ auth-switch list                   # Konten als JSON
 auth-switch switch root@pam!ops    # Wechsel aus der Shell
 auth-switch exec -- terraform plan # Werkzeug mit dem aktiven Konto starten
 auth-switch exec --synology -- ./backup.py  # … mit dem aktiven DSM-Konto
+auth-switch exec --docker-hub -- skopeo copy …  # … mit dem aktiven Docker-Hub-Konto
 auth-switch leak-check             # prüfen, was der nächste Push veröffentlichen würde
 ```
 
@@ -340,6 +366,13 @@ bleibt im Schlüsselbund; nur mit `--password` bekommt das Programm es als
 `SYNOLOGY_PASSWORD`, für Werkzeuge, die sich selbst anmelden – bei
 Zwei-Faktor-Anmeldung fragen diese meist trotzdem nach einem Code.
 
+Mit `--docker-hub` findet das Programm eine Anmeldedatei des aktiven
+Docker-Hub-Kontos dort vor, wo docker (`DOCKER_CONFIG`) sowie podman, buildah
+und skopeo (`REGISTRY_AUTH_FILE`) sie suchen; `DOCKERHUB_USER` und
+`DOCKERHUB_IMAGE` enthalten den Benutzernamen und das zum Prüfen angegebene
+Image. Die Datei liegt im Arbeitsspeicher, in deinem Laufzeitverzeichnis, und
+verschwindet, sobald das Programm endet.
+
 ## MCP-Server
 
 Im Fenster **Eintrag kopieren** drücken und in die Konfiguration deines
@@ -358,6 +391,7 @@ wieder entfernt. Tools:
 | `switch_synology_account` | Einen anderen DSM-Benutzer aktivieren |
 | `synology_api_get` | Aus der DSM-Web-API lesen: System, Speicher, Freigaben, Pakete … (nur lesende Methoden) |
 | `synology_api_write` | Über die DSM-Web-API etwas ändern: Pakete starten, Einstellungen ändern … |
+| `list_dockerhub_accounts` | Docker-Hub-Konten, das aktive und das Ablaufdatum; Docker Hub wird nicht gefragt |
 | `check_for_leaks` | Text, Dateien oder den nächsten Push auf private Daten prüfen |
 
 Lesen und Schreiben sind getrennte Tools, damit sich Lesen dauerhaft erlauben

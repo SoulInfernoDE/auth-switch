@@ -45,12 +45,13 @@ class AuthError(RuntimeError):
 
 PROXMOX = "proxmox"
 SYNOLOGY = "synology"
+DOCKERHUB = "dockerhub"
 
 
 @dataclass(frozen=True)
 class Account:
     host: str
-    # The API token for Proxmox VE, the user name for Synology DSM.
+    # The API token for Proxmox VE, the user name for Synology DSM and Docker Hub.
     token_id: str
     active: bool
     kind: str = PROXMOX
@@ -127,9 +128,11 @@ def _load() -> dict[str, dict]:
 
 
 def list_accounts(kind: str | None = None) -> list[Account]:
+    from . import dockerhub
+
     accounts = [
         Account(host, token, token == entry["active"], entry["kind"]) for host, entry in _load().items() for token in entry["tokens"]
-    ]
+    ] + dockerhub.list_accounts()
     return [account for account in accounts if kind is None or account.kind == kind]
 
 
@@ -419,6 +422,10 @@ def _remember_expiry(host: str, token_id: str, expires: int) -> None:
 
 
 def fetch_profile(account: Account) -> Profile:
+    if account.kind == DOCKERHUB:
+        from . import dockerhub
+
+        return dockerhub.fetch_profile(account)
     if account.kind == SYNOLOGY:
         from . import synology
 
@@ -518,6 +525,11 @@ def find_account(token_or_user: str, host: str | None = None, kind: str | None =
 
 def switch_account(token_or_user: str, host: str | None = None, kind: str | None = None) -> dict:
     account = find_account(token_or_user, host, kind)
+    if account.kind == DOCKERHUB:
+        from . import dockerhub
+
+        dockerhub.switch(account)
+        return {"host": account.host, "token_id": account.token_id}
     hosts = _load()
     hosts[account.host]["active"] = account.token_id
     _write_private(accounts_file(), hosts)
@@ -525,6 +537,10 @@ def switch_account(token_or_user: str, host: str | None = None, kind: str | None
 
 
 def remove_account(account: Account) -> None:
+    if account.kind == DOCKERHUB:
+        from . import dockerhub
+
+        return dockerhub.remove(account)
     if account.kind == SYNOLOGY:
         from . import synology
 
@@ -546,6 +562,8 @@ def remove_account(account: Account) -> None:
 def active_account(host: str | None = None, kind: str = PROXMOX) -> Account:
     active = [account for account in list_accounts(kind) if account.active and _on_host(account, host)]
     if not active:
+        if kind == DOCKERHUB:
+            raise AuthError(_("No Docker Hub account is set up."))
         if kind == SYNOLOGY:
             raise AuthError(_("No Synology DSM account is set up for this server."))
         raise AuthError(_("No Proxmox VE account is set up for this server."))
@@ -1147,7 +1165,13 @@ def major_upgrade_guide(version: str) -> str:
 def describe_accounts(check: bool = True, kind: str | None = None) -> list[dict]:
     """Plain-data view of all accounts (or those of one kind of server); never includes a secret."""
     described = []
+    if kind in (None, DOCKERHUB):
+        from . import dockerhub
+
+        described += dockerhub.describe_accounts()
     for account in list_accounts(kind):
+        if account.kind == DOCKERHUB:
+            continue
         entry = {
             "host": account.host,
             "token_id": account.token_id,

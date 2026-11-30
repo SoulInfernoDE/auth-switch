@@ -29,7 +29,7 @@ MAX_FILE_BYTES = 1_000_000
 
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _TOKEN = re.compile(
-    r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,})"
+    r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,}|dckr_[po]at_[A-Za-z0-9_-]{20,})"
     rf"|PVEAPIToken=\S+|[\w.+-]+@[\w.-]+![\w.-]+\s*[=:]\s*{_UUID}"
 )
 _PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")
@@ -175,7 +175,9 @@ def gather() -> Context:
             # A very short password would turn up in ordinary text all the time.
             if len(secret) >= MIN_SECRET_LENGTH:
                 context.tokens[secret] = f"{account.token_id} @ {account.host}"
-        context.hosts.add(core.split_host(account.host)[0].lower())
+        # docker.io is no server of the user's own.
+        if account.kind != core.DOCKERHUB:
+            context.hosts.add(core.split_host(account.host)[0].lower())
     email = core.get_git_email()
     if email and not _PLACEHOLDER_MAIL.search(email):
         context.emails.add(email.lower())

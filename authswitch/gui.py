@@ -1,4 +1,4 @@
-"""GTK 4 / libadwaita window for switching Proxmox VE and Synology DSM accounts."""
+"""GTK 4 / libadwaita window for switching Proxmox VE, Synology DSM and Docker Hub accounts."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import __version__, core, discovery, guestaccounts, guestfiles, rootshell, sound, sshaccess, synology, update  # noqa: E402
+from . import __version__, core, discovery, dockerhub, guestaccounts, guestfiles, rootshell, sound, sshaccess, synology, update  # noqa: E402
 from .i18n import _, ngettext  # noqa: E402
 
 APP_ID = ICON_NAME = "dev.authswitch.AuthSwitch"
@@ -115,6 +115,10 @@ class Window(Adw.ApplicationWindow):
             Gio.FileMonitorFlags.WATCH_MOVES, None
         )
         self.monitor.connect("changed", self.on_accounts_changed)
+        self.hub_monitor = Gio.File.new_for_path(str(dockerhub.accounts_file())).monitor_file(
+            Gio.FileMonitorFlags.WATCH_MOVES, None
+        )
+        self.hub_monitor.connect("changed", self.on_accounts_changed)
         self.reload()
         self.look_for_update()
 
@@ -159,7 +163,7 @@ class Window(Adw.ApplicationWindow):
             application_name="Auth-Switch",
             application_icon=ICON_NAME,
             version=__version__,
-            comments=_("Switch between Proxmox VE and Synology DSM accounts"),
+            comments=_("Switch between Proxmox VE, Synology DSM and Docker Hub accounts"),
             website="https://github.com/SoulInfernoDE/auth-switch",
             issue_url="https://github.com/SoulInfernoDE/auth-switch/issues",
             license_type=Gtk.License.MIT_X11,
@@ -211,6 +215,15 @@ class Window(Adw.ApplicationWindow):
         self.page.add(self.options)
 
     def build_host_group(self, host: str) -> Adw.PreferencesGroup:
+        if host == dockerhub.HOST:
+            group = Adw.PreferencesGroup(title=dockerhub.NAME, description=_("Only tokens that can do nothing but read"))
+            button = Gtk.Button(
+                icon_name="web-browser-symbolic", valign=Gtk.Align.CENTER, tooltip_text=_("Access tokens on Docker Hub")
+            )
+            button.add_css_class("flat")
+            button.connect("clicked", lambda *_args: self.open_uri(dockerhub.TOKEN_PAGE))
+            group.set_header_suffix(button)
+            return group
         pinned = core.pinned_fingerprint(host)
         description = _("Certificate confirmed by you") if pinned else _("Certificate trusted by the system")
         group = Adw.PreferencesGroup(title=host, description=description)
@@ -238,7 +251,12 @@ class Window(Adw.ApplicationWindow):
 
         target = GLib.Variant("(ss)", (account.host, account.token_id))
         menu = Gio.Menu()
-        if account.kind == core.SYNOLOGY:
+        if account.kind == core.DOCKERHUB:
+            entries = (
+                (_("Enter token again"), "win.again", target),
+                (_("Remove"), "win.remove", target),
+            )
+        elif account.kind == core.SYNOLOGY:
             entries = (
                 (_("Open web interface"), "win.web", GLib.Variant("s", account.host)),
                 (_("Enter password again"), "win.again", target),
@@ -283,7 +301,7 @@ class Window(Adw.ApplicationWindow):
         if account in self.profiles:
             show(self.profiles[account])
         else:
-            row.set_subtitle(_("Checking token…") if account.kind == core.PROXMOX else _("Signing in…"))
+            row.set_subtitle(_("Checking token…") if account.kind != core.SYNOLOGY else _("Signing in…"))
             run_async(lambda: core.fetch_profile(account), show)
         return row
 
@@ -320,7 +338,24 @@ class Window(Adw.ApplicationWindow):
                 message = ngettext("The token {token} expires in {days} day", "The token {token} expires in {days} days", expiry["days"])
                 self.toast(message.format(token=name, days=expiry["days"]))
 
+    def show_hub_profile(self, row, account: core.Account, profile: core.Profile) -> None:
+        expiry = core.expiry_info(profile.expires)
+        expiry_text = self.expiry_text(expiry, profile.expires)
+        if profile.valid is False:
+            row.set_subtitle(profile.detail or _("Token invalid – enter it again"))
+            if not account.active:
+                row.button.set_label(_("Enter again"))
+        elif profile.valid is None:
+            row.set_subtitle(profile.detail or _("Server not reachable"))
+        else:
+            parts = [_("Read-only")] + ([_("Active")] if account.active else [])
+            row.set_subtitle("\n".join(line for line in (" · ".join(parts), expiry_text) if line))
+        self.show_expiry_warning(row, account, expiry, expiry_text)
+
     def show_profile(self, row, account: core.Account, profile: core.Profile) -> None:
+        if account.kind == core.DOCKERHUB:
+            self.show_hub_profile(row, account, profile)
+            return
         if account.kind == core.SYNOLOGY:
             if profile.valid is False:
                 row.set_subtitle(_("Sign-in failed – enter the password again"))
@@ -401,7 +436,7 @@ class Window(Adw.ApplicationWindow):
             body=_(
                 "The secret is deleted from the system keyring. The token itself stays valid on {host}; revoke it "
                 "in the web interface if you no longer need it."
-            ).format(host=host),
+            ).format(host=dockerhub.NAME if host == dockerhub.HOST else host),
         )
         dialog.add_response("cancel", _("Cancel"))
         dialog.add_response("remove", _("Remove"))
@@ -1057,14 +1092,16 @@ class Window(Adw.ApplicationWindow):
         """Dialog for adding an account: kind of server, address, token ID or user, and secret or password."""
         same_host = [account.kind for account in core.list_accounts() if account.host == host]
         current = {"kind": same_host[0] if same_host else kind or core.PROXMOX}
-        kinds = [core.PROXMOX, core.SYNOLOGY]
-        kind_row = Adw.ComboRow(title=_("Kind of server"), model=Gtk.StringList.new(["Proxmox VE", "Synology DSM"]))
+        kinds = [core.PROXMOX, core.SYNOLOGY, core.DOCKERHUB]
+        kind_row = Adw.ComboRow(title=_("Kind of server"), model=Gtk.StringList.new(["Proxmox VE", "Synology DSM", dockerhub.NAME]))
         kind_row.set_selected(kinds.index(current["kind"]))
         # A known server keeps its kind.
         kind_row.set_visible(not same_host)
         server = Adw.EntryRow(text=host)
         token = Adw.EntryRow(text=token_id)
         secret = Adw.PasswordEntryRow()
+        image = Adw.EntryRow(title=_("Image of this account for checking, e.g. name/app"), visible=False)
+        until = Adw.EntryRow(title=_("Expiry date, e.g. 2026-12-31 (optional)"), visible=False)
         web = Gtk.Button(icon_name="web-browser-symbolic", valign=Gtk.Align.CENTER, tooltip_text=_("Open web interface"))
         web.add_css_class("flat")
         server.add_suffix(web)
@@ -1085,7 +1122,7 @@ class Window(Adw.ApplicationWindow):
         rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         rows.add_css_class("boxed-list")
         rows.set_size_request(420, -1)
-        for row in (kind_row, found, server, reach, token, secret):
+        for row in (kind_row, found, server, reach, token, secret, image, until):
             rows.append(row)
         servers: list[dict] = []
         state = {"typed": None, "resolved": None, "timer": 0}
@@ -1127,6 +1164,8 @@ class Window(Adw.ApplicationWindow):
                 GLib.source_remove(state["timer"])
                 state["timer"] = 0
             state["resolved"] = None
+            if current["kind"] == core.DOCKERHUB:
+                return
             typed, wanted = server.get_text(), current["kind"]
             if not core.normalize_host(typed):
                 checking.stop()
@@ -1151,6 +1190,8 @@ class Window(Adw.ApplicationWindow):
         def target_host() -> str:
             """The address to use: the one that answered (443 for a name behind a reverse proxy) or the typed one."""
             typed = server.get_text()
+            if current["kind"] == core.DOCKERHUB:
+                return dockerhub.HOST
             if state["resolved"] and state["resolved"][0] == typed:
                 return state["resolved"][1]
             return core.normalize_host(typed, discovery.PORTS[current["kind"]])
@@ -1210,10 +1251,28 @@ class Window(Adw.ApplicationWindow):
             else:
                 valid_name = bool(core.TOKEN_ID.fullmatch(name))
             ready = bool(core.normalize_host(server.get_text())) and valid_name
+            if current["kind"] == core.DOCKERHUB:
+                ready = bool(name) and "/" in image.get_text()
             dialog.set_response_enabled("add", ready and bool(secret.get_text().strip()))
 
         def apply_kind(*_args):
             current["kind"] = kinds[kind_row.get_selected()]
+            hub = current["kind"] == core.DOCKERHUB
+            for row in (found, server, reach):
+                row.set_visible(not hub)
+            for row in (image, until):
+                row.set_visible(hub)
+            if hub:
+                token.set_title(_("Docker Hub user name"))
+                secret.set_title(_("Read-only access token"))
+                dialog.set_body(_(
+                    "Create a personal access token on Docker Hub with the permission 'Read-only' or 'Public "
+                    "Read-only' and a short life. A token that may do more is refused. To find out, Auth-Switch asks "
+                    "Docker Hub's sign-in service what the token may do with an image of the account; the image itself "
+                    "is not touched. Token and image name are kept in the system keyring only."
+                ))
+                update()
+                return
             if current["kind"] == core.SYNOLOGY:
                 server.set_title(_("NAS address, e.g. nas.example.com"))
                 token.set_title(_("DSM user name"))
@@ -1237,15 +1296,28 @@ class Window(Adw.ApplicationWindow):
 
         def on_response(_dialog, response):
             if response == "add":
+                if current["kind"] == core.DOCKERHUB:
+                    self.add_hub_account(token.get_text(), secret.get_text(), image.get_text(), until.get_text())
+                    return
                 self.add_account(target_host(), token.get_text().strip(), secret.get_text(), current["kind"])
 
         web.connect("clicked", lambda *_args: self.open_uri(core.web_interface(target_host())))
-        for row in (server, token, secret):
+        for row in (server, token, secret, image):
             row.connect("changed", update)
         kind_row.connect("notify::selected", apply_kind)
         apply_kind()
         dialog.connect("response", on_response)
         dialog.present()
+
+    def add_hub_account(self, user: str, token: str, image: str, until: str) -> None:
+        def added(account, error):
+            if error:
+                self.explain(_("Adding failed"), str(error))
+                return
+            self.toast(_("Added {token}").format(token=account.token_id), "success")
+            self.reload(recheck=True)
+
+        run_async(lambda: dockerhub.add_account(user, token, image, until), added)
 
     def add_account(self, host: str, token_id: str, secret: str, kind: str = core.PROXMOX) -> None:
         """Check the certificate first; a server without a trusted one needs the user's confirmation."""

@@ -1,3 +1,4 @@
+import base64
 import gettext
 import http.server
 import json
@@ -13,7 +14,8 @@ import urllib.parse
 from pathlib import Path
 from unittest import mock
 
-from authswitch import core, discovery, guestaccounts, guestfiles, leaks, mcp, rootshell, sshaccess, synology, update
+from authswitch import core, discovery, dockerhub, guestaccounts, guestfiles, leaks, mcp, rootshell, sshaccess, synology, update
+from authswitch.__main__ import main
 
 TOKEN = "root@pam!automation"
 SECRET = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
@@ -360,7 +362,7 @@ class AccountTest(unittest.TestCase):
         self.assertEqual(
             names,
             ["list_proxmox_accounts", "switch_proxmox_account", "proxmox_api_get", "proxmox_api_write", "list_synology_accounts",
-             "switch_synology_account", "synology_api_get", "synology_api_write", "check_for_leaks"],
+             "switch_synology_account", "synology_api_get", "synology_api_write", "list_dockerhub_accounts", "check_for_leaks"],
         )
         with mock.patch.object(core, "request", return_value={"ok": 1}) as request:
             call = {"name": "proxmox_api_write", "arguments": {"method": "POST", "path": "/nodes/pve/qemu/100/status/start"}}
@@ -1157,6 +1159,193 @@ class SynologyTest(unittest.TestCase):
 
 
 @unittest.skipUnless(subprocess.run(["which", "openssl"], capture_output=True).returncode == 0, "needs openssl")
+class DockerHubTest(unittest.TestCase):
+    """Docker Hub accounts with the keyring and the sign-in service replaced by fakes."""
+
+    HUB_TOKEN = "dckr_pat_" + "Abc123_-" * 4
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.keyring, self.requests = {}, []
+        self.status, self.body = 200, None
+        self.grant("pull")
+        test = self
+
+        class Connection:
+            def __init__(self, host, **_kwargs):
+                self.host = host
+
+            def request(self, method, target, body=None, headers=None):
+                test.requests.append((self.host, method, target, dict(headers or {}), body))
+
+            def getresponse(self):
+                return mock.Mock(status=test.status, reason="x", read=lambda _size: test.body)
+
+            def close(self):
+                pass
+
+        patches = [
+            mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.dir.name, "XDG_CACHE_HOME": self.dir.name,
+                                         "XDG_RUNTIME_DIR": self.dir.name}),
+            mock.patch.object(core, "store_secret", lambda host, token, secret: self.keyring.__setitem__((host, token), secret)),
+            mock.patch.object(core, "lookup_secret", lambda host, token: self.keyring.get((host, token), "")),
+            mock.patch.object(core, "clear_secret", lambda host, token: self.keyring.pop((host, token), None)),
+            mock.patch.object(dockerhub.http.client, "HTTPSConnection", Connection),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def answer(self, access):
+        payload = base64.urlsafe_b64encode(json.dumps({"access": access}).encode()).decode().rstrip("=")
+        self.body = json.dumps({"token": f"h.{payload}.s"}).encode()
+
+    def grant(self, *actions, name="dana/bot", kind="repository"):
+        self.answer([{"type": kind, "name": name, "actions": list(actions)}] if actions else [])
+
+    def add(self, **changes):
+        fields = {"user": "dana", "token": self.HUB_TOKEN, "image": "dana/bot", **changes}
+        return dockerhub.add_account(**fields)
+
+    def test_a_token_that_only_pulls_is_accepted(self):
+        account = self.add(user=" Dana ", image="docker.io/dana/bot")
+        self.assertEqual(account, core.Account("docker.io:443", "dana", True, core.DOCKERHUB))
+        self.assertEqual(core.list_accounts(), [account])
+        self.assertEqual(core.fetch_profile(account).valid, True)
+        self.assertEqual(dockerhub.accounts_file().stat().st_mode & 0o777, 0o600)
+
+    def test_any_other_right_is_refused_and_nothing_is_kept(self):
+        for actions in (("pull", "push"), ("pull", "push", "delete"), ("delete",), ("push",), ("*",), ("pull", "*"), ("pull", "new")):
+            self.grant(*actions)
+            with self.assertRaises(dockerhub.TooManyRights, msg=actions):
+                self.add()
+        self.assertEqual((self.keyring, core.list_accounts()), ({}, []))
+        self.assertFalse(dockerhub.accounts_file().exists())
+
+    def test_an_unclear_answer_is_refused(self):
+        unclear = [{"type": "repository", "name": "dana/bot", "actions": ["pull"]}]
+        answers = [None, "pull", [], ["pull"], [{}], [{**unclear[0], "actions": "pull"}], [{**unclear[0], "name": "dana/other"}],
+                   [{**unclear[0], "type": "registry"}], unclear + [{"type": "repository", "name": "dana/x", "actions": ["pull"]}]]
+        for access in answers:
+            self.answer(access)
+            with self.assertRaises(core.AuthError, msg=access):
+                self.add()
+        for body in (b"", b"[]", b"{}", b'{"token": "opaque"}', b'{"token": "a.b.c"}', b'{"token": 5}', b'{"token": "a.W10.c"}'):
+            self.body = body
+            with self.assertRaises(core.AuthError, msg=body):
+                self.add()
+        self.grant("pull")
+        for status in (301, 401, 403, 429, 500):
+            self.status = status
+            with self.assertRaises(core.AuthError, msg=status):
+                self.add()
+        self.assertEqual((self.keyring, core.list_accounts()), ({}, []))
+
+    def test_wrong_input_is_refused_before_anything_is_sent(self):
+        for changes in (
+            {"token": "my password"}, {"token": "dckr_oat_" + "x" * 30}, {"token": ""}, {"token": self.HUB_TOKEN + "\nX: y"},
+            {"image": "library/alpine"}, {"image": "dana/bot:latest"}, {"image": "dana/../x"}, {"image": "dana/bot/x"},
+            {"image": "dana/bot&scope=x"}, {"image": "bot"}, {"user": "da na"}, {"user": "dana:x"}, {"user": ""},
+            {"expires": "31.12.2099"}, {"expires": "2020-01-01"}, {"expires": "2026-13-01"},
+        ):
+            with self.assertRaises(core.AuthError, msg=changes):
+                self.add(**changes)
+        self.assertEqual(self.requests, [])
+
+    def test_only_the_sign_in_service_is_asked(self):
+        account = self.add()
+        core.fetch_profile(account)
+        for host, method, target, headers, body in self.requests:
+            self.assertEqual((host, method, body), ("auth.docker.io", "GET", None))
+            self.assertTrue(target.startswith("/token?service=registry.docker.io&scope=repository%3Adana%2Fbot%3Apull"))
+            self.assertNotIn(self.HUB_TOKEN, target)
+            self.assertTrue(headers["Authorization"].startswith("Basic "))
+        source = Path(dockerhub.__file__).read_text()
+        for forbidden in ('"POST"', '"PUT"', '"PATCH"', '"DELETE"', "hub.docker.com", "registry-1"):
+            self.assertNotIn(forbidden, source)
+
+    def test_neither_token_nor_image_is_in_a_file_or_listing(self):
+        self.add(expires="2099-12-31")
+        for path in Path(self.dir.name).rglob("*"):
+            if path.is_file():
+                self.assertNotIn(self.HUB_TOKEN, path.read_text())
+                self.assertNotIn("bot", path.read_text())
+        self.requests.clear()
+        call = {"name": "list_dockerhub_accounts", "arguments": {}}
+        text = mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call})["result"]["content"][0]["text"]
+        listed = json.loads(text)["accounts"]
+        self.assertEqual((listed[0]["user"], listed[0]["expiry"]), ("dana", "valid"))
+        self.assertNotIn(self.HUB_TOKEN, text + json.dumps(core.describe_accounts()))
+        self.assertNotIn("bot", text + json.dumps(core.describe_accounts()))
+        self.assertEqual(self.requests, [])
+        names = [tool["name"] for tool in mcp.TOOLS if "docker" in tool["name"]]
+        self.assertEqual(names, ["list_dockerhub_accounts"])
+
+    def test_proxmox_code_never_sees_the_account(self):
+        self.add()
+        self.assertEqual(core._load(), {})
+        self.assertFalse(core.accounts_file().exists())
+        self.assertEqual(core.list_accounts(core.PROXMOX), [])
+        for kind in (core.PROXMOX, core.SYNOLOGY):
+            with self.assertRaises(core.AuthError):
+                core.active_account(None, kind)
+
+    def test_rights_are_asked_again_before_every_use(self):
+        account = self.add()
+        self.grant("pull", "push")
+        profile = core.fetch_profile(account)
+        self.assertIs(profile.valid, False)
+        self.assertTrue(profile.detail)
+        with mock.patch.object(dockerhub.subprocess, "run") as run, self.assertRaises(core.AuthError):
+            dockerhub.run(["true"])
+        run.assert_not_called()
+
+    def test_an_expired_token_is_not_used(self):
+        self.add(expires="2099-12-31")
+        with mock.patch.object(dockerhub.time, "time", return_value=5e9), self.assertRaises(core.AuthError):
+            dockerhub.run(["true"])
+
+    def test_exec_hands_over_a_sign_in_file_and_removes_it(self):
+        self.add()
+        out = Path(self.dir.name, "out")
+        shown = [sys.executable, "-c", "import os, sys; sys.exit(os.environ['DOCKERHUB_IMAGE'] != 'dana/bot')"]
+        self.assertEqual(main(["exec", "--docker-hub", "--", *shown]), 0)
+        code = ("import json, os, sys; f = os.environ['REGISTRY_AUTH_FILE']; d = os.environ['DOCKER_CONFIG']; "
+                "json.dump([f, d, oct(os.stat(f).st_mode & 0o777), oct(os.stat(d).st_mode & 0o777), json.load(open(f)), sys.argv], "
+                f"open({str(out)!r}, 'w')); sys.exit(7)")
+        self.assertEqual(main(["exec", "--docker-hub", "--", sys.executable, "-c", code]), 7)
+        file, directory, file_mode, directory_mode, content, arguments = json.loads(out.read_text())
+        self.assertEqual((file_mode, directory_mode), ("0o600", "0o700"))
+        expected = base64.b64encode(f"dana:{self.HUB_TOKEN}".encode()).decode()
+        self.assertEqual(content["auths"], {"https://index.docker.io/v1/": {"auth": expected}, "docker.io": {"auth": expected}})
+        self.assertNotIn(self.HUB_TOKEN, " ".join(arguments))
+        self.assertFalse(Path(directory).exists())
+
+    def test_remove_and_switch(self):
+        first = self.add(expires="2099-12-31")
+        self.grant("pull", name="erin/app")
+        second = self.add(user="erin", image="erin/app")
+        self.assertTrue(second.active)
+        core.switch_account("dana", kind=core.DOCKERHUB)
+        self.assertEqual([a.active for a in core.list_accounts()], [True, False])
+        core.remove_account(first)
+        self.assertEqual([(a.token_id, a.active) for a in core.list_accounts()], [("erin", True)])
+        core.remove_account(core.list_accounts()[0])
+        self.assertEqual((self.keyring, core.list_accounts()), ({}, []))
+
+    def test_leak_check_knows_the_token(self):
+        self.add()
+        with mock.patch.object(core, "get_git_email", return_value=""):
+            context = leaks.gather()
+        self.assertIn(self.HUB_TOKEN, context.tokens)
+        self.assertNotIn("docker.io", context.hosts)
+        for token in (self.HUB_TOKEN, "dckr_pat_" + "z" * 27, "dckr_oat_" + "z" * 27):
+            found = leaks.scan_line(f"x={token}", "here", context)
+            self.assertEqual([f.severity for f in found], [leaks.SECRET], token)
+            self.assertNotIn(token, found[0].excerpt)
+
+
 class PinningTest(unittest.TestCase):
     """A real HTTPS server with a self-signed certificate, as Proxmox VE ships it."""
 
