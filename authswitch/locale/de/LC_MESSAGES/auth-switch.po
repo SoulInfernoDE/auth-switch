@@ -117,7 +117,7 @@ msgid "The secret could not be stored in the system keyring."
 msgstr "Das Geheimnis konnte nicht im System-Schlüsselbund gespeichert werden."
 
 #: authswitch/core.py:253 authswitch/core.py:267 authswitch/core.py:364
-#: authswitch/core.py:925 authswitch/dockerhub.py:112
+#: authswitch/core.py:925 authswitch/dockerhub.py:144
 #: authswitch/rootshell.py:48 authswitch/synology.py:93
 #, python-brace-format
 msgid "{host} cannot be reached: {detail}"
@@ -167,8 +167,7 @@ msgstr ""
 "Die Token-ID muss die Form benutzer@realm!name haben, zum Beispiel root@pam!"
 "auth-switch."
 
-#: authswitch/core.py:477 authswitch/dockerhub.py:166
-#: authswitch/dockerhub.py:200
+#: authswitch/core.py:477 authswitch/dockerhub.py:124
 #, python-brace-format
 msgid "{host} rejected the token."
 msgstr "{host} hat das Token abgelehnt."
@@ -220,7 +219,7 @@ msgstr ""
 msgid "Several Proxmox VE servers are known; pass a hostname."
 msgstr "Mehrere Proxmox-VE-Server sind bekannt; bitte Hostnamen angeben."
 
-#: authswitch/core.py:580 authswitch/dockerhub.py:159
+#: authswitch/core.py:580 authswitch/dockerhub.py:204
 #, python-brace-format
 msgid "No secret for {token} in the system keyring; add the account again."
 msgstr ""
@@ -355,13 +354,26 @@ msgstr ""
 "Docker Hub widerrufen und eines mit dem Recht „Read-only“ oder „Public Read-"
 "only“ anlegen."
 
-#: authswitch/dockerhub.py:128 authswitch/dockerhub.py:144
+#: authswitch/dockerhub.py:127
+#, python-brace-format
+msgid "Its answer: {reason}"
+msgstr "Die Antwort: {reason}"
+
+#: authswitch/dockerhub.py:128
+msgid ""
+"Check that the user name is the Docker ID (not the e-mail address) and that "
+"the token was copied whole."
+msgstr ""
+"Bitte prüfen, ob der Benutzername die Docker-ID ist (nicht die E-Mail-"
+"Adresse) und ob das Token vollständig kopiert wurde."
+
+#: authswitch/dockerhub.py:153
 msgid "Docker Hub did not say what the token may do, so it is not used."
 msgstr ""
 "Docker Hub hat nicht mitgeteilt, was das Token darf; es wird deshalb nicht "
 "verwendet."
 
-#: authswitch/dockerhub.py:134
+#: authswitch/dockerhub.py:174
 msgid ""
 "This is no personal access token of Docker Hub (dckr_pat_…). Never enter "
 "your password here."
@@ -369,12 +381,12 @@ msgstr ""
 "Das ist kein persönliches Zugriffstoken von Docker Hub (dckr_pat_…). Hier "
 "nie das Passwort eingeben."
 
-#: authswitch/dockerhub.py:138
+#: authswitch/dockerhub.py:178
 #, python-brace-format
 msgid "The image must belong to the account: {user}/name, without a tag."
 msgstr "Das Image muss zum Konto gehören: {user}/name, ohne Tag."
 
-#: authswitch/dockerhub.py:150
+#: authswitch/dockerhub.py:187
 msgid ""
 "The token cannot read the image. Check its name; a token with 'Public Read-"
 "only' needs a public image here."
@@ -382,25 +394,25 @@ msgstr ""
 "Das Token kann das Image nicht lesen. Bitte den Namen prüfen; ein Token mit "
 "„Public Read-only“ braucht hier ein öffentliches Image."
 
-#: authswitch/dockerhub.py:162
+#: authswitch/dockerhub.py:207
 #, python-brace-format
 msgid "The token of {user} has expired."
 msgstr "Das Token von {user} ist abgelaufen."
 
-#: authswitch/dockerhub.py:181
+#: authswitch/dockerhub.py:226
 msgid "Enter the expiry date as year-month-day, for example 2026-12-31."
 msgstr ""
 "Das Ablaufdatum bitte als Jahr-Monat-Tag eingeben, zum Beispiel 2026-12-31."
 
-#: authswitch/dockerhub.py:183
+#: authswitch/dockerhub.py:228
 msgid "This expiry date has passed already."
 msgstr "Dieses Ablaufdatum ist schon vorbei."
 
-#: authswitch/dockerhub.py:195
+#: authswitch/dockerhub.py:240
 msgid "Enter the user name of the Docker Hub account."
 msgstr "Bitte den Benutzernamen des Docker-Hub-Kontos eingeben."
 
-#: authswitch/dockerhub.py:267
+#: authswitch/dockerhub.py:312
 msgid ""
 "There is no private runtime directory (XDG_RUNTIME_DIR) to hand over the "
 "token in memory."

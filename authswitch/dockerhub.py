@@ -96,9 +96,41 @@ def check_image(user: str) -> str:
 # --- what a token may do ----------------------------------------------------
 
 
-def _ask(user: str, token: str, image: str) -> dict:
-    """The sign-in service's answer to a request for every right on ``image``."""
-    query = urllib.parse.urlencode({"service": SERVICE, "scope": f"repository:{image}:pull,push,delete"})
+# Asked one by one: a question for several rights at once is refused as a whole if the token lacks any of them,
+# which would make a token that may push but not delete look harmless.
+_FORBIDDEN = ("pull,push", "push", "delete")
+_INSUFFICIENT = re.compile(r"insufficient[ _]scope", re.IGNORECASE)
+
+
+class Insufficient(Exception):
+    """The sign-in service knows the token, but it does not have the rights asked for."""
+
+
+class Rejected(Exception):
+    """The sign-in service does not accept the user name and token; the text says why, if it told."""
+
+
+def _reason(text: str, token: str) -> str:
+    """The service's own explanation, short and without the token."""
+    try:
+        answer = json.loads(text)
+        reason = answer.get("details") or answer.get("message") or ""
+    except (AttributeError, ValueError):
+        reason = ""
+    return " ".join(str(reason).replace(token, "…").split())[:200] if isinstance(reason, str) else ""
+
+
+def rejected_text(error: Rejected) -> str:
+    text = _("{host} rejected the token.").format(host=NAME)
+    reason = str(error)
+    if reason:
+        text += " " + _("Its answer: {reason}").format(reason=reason)
+    return text + " " + _("Check that the user name is the Docker ID (not the e-mail address) and that the token was copied whole.")
+
+
+def _granted(user: str, token: str, image: str, actions: str) -> set[str]:
+    """Which of ``actions`` (comma separated) on ``image`` the sign-in service would allow the token."""
+    query = urllib.parse.urlencode({"service": SERVICE, "scope": f"repository:{image}:{actions}"})
     basic = base64.b64encode(f"{user}:{token}".encode()).decode()
     connection = http.client.HTTPSConnection(AUTH_SERVER, context=ssl.create_default_context(), timeout=30)
     try:
@@ -112,43 +144,56 @@ def _ask(user: str, token: str, image: str) -> dict:
         raise core.AuthError(_("{host} cannot be reached: {detail}").format(host=NAME, detail=error)) from None
     finally:
         connection.close()
+    if response.status in (401, 403) and _INSUFFICIENT.search(_reason(text, token)):
+        raise Insufficient
     if response.status == 401:
-        raise PermissionError
+        raise Rejected(_reason(text, token))
     if response.status != 200:
         raise core.AuthError(f"{NAME}: HTTP {response.status} {response.reason}")
+    unclear = core.AuthError(_("Docker Hub did not say what the token may do, so it is not used."))
     try:
         answer = json.loads(text)
-        issued = answer.get("token") or answer["access_token"]
-        payload = issued.split(".")[1]
-        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-        if not isinstance(claims, dict):
-            raise ValueError
-        return claims
+        payload = (answer.get("token") or answer["access_token"]).split(".")[1]
+        access = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["access"]
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-        raise core.AuthError(_("Docker Hub did not say what the token may do, so it is not used.")) from None
+        raise unclear from None
+    if not isinstance(access, list):
+        raise unclear
+    allowed: set[str] = set()
+    for entry in access:
+        granted = entry.get("actions") if isinstance(entry, dict) else None
+        if not isinstance(granted, list) or (entry.get("type"), entry.get("name")) != ("repository", image):
+            raise unclear
+        allowed |= {str(action) for action in granted}
+    return allowed
 
 
 def verify(user: str, token: str, image: str) -> None:
-    """Return only if the token may pull ``image`` and do nothing else with it; PermissionError if it is rejected."""
+    """Return only if the token may pull ``image`` and do nothing else with it; Rejected if it is not accepted."""
     if not _TOKEN.fullmatch(token):
         raise core.AuthError(_("This is no personal access token of Docker Hub (dckr_pat_…). Never enter your password here."))
     owner, _separator, repository = image.partition("/")
     # With somebody else's image, every token looks harmless.
     if owner != user or not _REPOSITORY.fullmatch(repository):
         raise core.AuthError(_("The image must belong to the account: {user}/name, without a tag.").format(user=user))
-    access = _ask(user, token, image).get("access")
-    actions: set = set()
-    for entry in access if isinstance(access, list) else []:
-        granted = entry.get("actions") if isinstance(entry, dict) else None
-        if not isinstance(granted, list) or (entry.get("type"), entry.get("name")) != ("repository", image):
-            raise core.AuthError(_("Docker Hub did not say what the token may do, so it is not used."))
-        actions |= {str(action) for action in granted}
-    if actions - ALLOWED:
+    try:
+        allowed = _granted(user, token, image, "pull")
+    except Insufficient:
+        allowed = set()
+    if allowed - ALLOWED:
         raise too_many_rights()
-    if not actions:
+    if not allowed:
         raise core.AuthError(_(
             "The token cannot read the image. Check its name; a token with 'Public Read-only' needs a public image here."
         ))
+    # The token is known to be accepted now, so "insufficient" can only mean that it lacks the right asked for.
+    for actions in _FORBIDDEN:
+        try:
+            allowed = _granted(user, token, image, actions)
+        except Insufficient:
+            continue
+        if allowed - ALLOWED:
+            raise too_many_rights()
 
 
 def _credentials(account: core.Account) -> tuple[str, str]:
@@ -162,8 +207,8 @@ def _credentials(account: core.Account) -> tuple[str, str]:
         raise core.AuthError(_("The token of {user} has expired.").format(user=account.token_id))
     try:
         verify(account.token_id, token, image)
-    except PermissionError:
-        raise core.AuthError(_("{host} rejected the token.").format(host=NAME)) from None
+    except Rejected as error:
+        raise core.AuthError(rejected_text(error)) from None
     return token, image
 
 
@@ -196,8 +241,8 @@ def add_account(user: str, token: str, image: str, expires: str = "") -> core.Ac
     until = parse_expiry(expires)
     try:
         verify(user, token, image)
-    except PermissionError:
-        raise core.AuthError(_("{host} rejected the token.").format(host=NAME)) from None
+    except Rejected as error:
+        raise core.AuthError(rejected_text(error)) from None
     core.store_secret(HOST, user, token)
     core.store_secret(HOST, image_key(user), image)
     stored = _load()
@@ -236,8 +281,8 @@ def fetch_profile(account: core.Account) -> core.Profile:
         verify(account.token_id, token, image)
     except TooManyRights as error:
         return core.Profile(valid=False, detail=str(error), expires=expires)
-    except PermissionError:
-        return core.Profile(valid=False, expires=expires)
+    except Rejected as error:
+        return core.Profile(valid=False, detail=rejected_text(error), expires=expires)
     except core.AuthError as error:
         return core.Profile(valid=None, detail=str(error), expires=expires)
     return core.Profile(valid=True, expires=expires)

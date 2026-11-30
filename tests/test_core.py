@@ -1168,8 +1168,8 @@ class DockerHubTest(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.keyring, self.requests = {}, []
-        self.status, self.body = 200, None
-        self.grant("pull")
+        self.status, self.body, self.hub = 200, None, None
+        self.act_like({"pull"})
         test = self
 
         class Connection:
@@ -1180,6 +1180,10 @@ class DockerHubTest(unittest.TestCase):
                 test.requests.append((self.host, method, target, dict(headers or {}), body))
 
             def getresponse(self):
+                if test.hub:
+                    scope = urllib.parse.parse_qs(urllib.parse.urlsplit(test.requests[-1][2]).query)["scope"][0]
+                    _kind, name, actions = scope.split(":")
+                    test.status, test.body = test.hub(name, set(actions.split(",")))
                 return mock.Mock(status=test.status, reason="x", read=lambda _size: test.body)
 
             def close(self):
@@ -1197,9 +1201,25 @@ class DockerHubTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def answer(self, access):
+    def act_like(self, rights, details="access token has insufficient scopes", status=401):
+        """Answer like Docker Hub: a token that lacks one of the rights asked for is refused as a whole."""
+
+        def hub(name, wanted):
+            if not wanted <= rights:
+                return status, json.dumps({"details": details}).encode()
+            return 200, self.token_answer([{"type": "repository", "name": name, "actions": sorted(wanted)}])
+
+        self.hub = hub
+
+    @staticmethod
+    def token_answer(access):
         payload = base64.urlsafe_b64encode(json.dumps({"access": access}).encode()).decode().rstrip("=")
-        self.body = json.dumps({"token": f"h.{payload}.s"}).encode()
+        return json.dumps({"token": f"h.{payload}.s"}).encode()
+
+    def answer(self, access):
+        self.hub = None
+        self.status = 200
+        self.body = self.token_answer(access)
 
     def grant(self, *actions, name="dana/bot", kind="repository"):
         self.answer([{"type": kind, "name": name, "actions": list(actions)}] if actions else [])
@@ -1214,6 +1234,54 @@ class DockerHubTest(unittest.TestCase):
         self.assertEqual(core.list_accounts(), [account])
         self.assertEqual(core.fetch_profile(account).valid, True)
         self.assertEqual(dockerhub.accounts_file().stat().st_mode & 0o777, 0o600)
+
+    def test_the_permission_levels_of_docker_hub(self):
+        self.act_like({"pull"})
+        self.add()
+        self.assertEqual([urllib.parse.unquote(r[2]).rsplit(":", 1)[1] for r in self.requests], ["pull", "pull,push", "push", "delete"])
+        for rights in ({"pull", "push"}, {"pull", "push", "delete"}, {"pull", "delete"}, {"push"}, {"delete"}, set()):
+            self.act_like(rights)
+            with self.assertRaises(core.AuthError, msg=rights):
+                self.add()
+        for rights in ({"pull", "push"}, {"pull", "push", "delete"}, {"pull", "delete"}):
+            self.act_like(rights)
+            with self.assertRaises(dockerhub.TooManyRights, msg=rights):
+                self.add()
+
+    def test_each_forbidden_right_is_found_on_its_own(self):
+        # A service that only reveals one right for exactly one of the questions.
+        for question, right in (("pull,push", "push"), ("push", "push"), ("delete", "delete")):
+            def hub(name, wanted, question=question, right=right):
+                if wanted == {"pull"}:
+                    return 200, self.token_answer([{"type": "repository", "name": name, "actions": ["pull"]}])
+                if wanted == set(question.split(",")):
+                    return 200, self.token_answer([{"type": "repository", "name": name, "actions": [right]}])
+                return 401, b'{"details": "access token has insufficient scopes"}'
+            self.hub = hub
+            with self.assertRaises(dockerhub.TooManyRights, msg=question):
+                self.add()
+
+    def test_a_service_that_grants_less_instead_of_refusing(self):
+        def hub(name, wanted):
+            rest = sorted(wanted & {"pull"})
+            return 200, self.token_answer([{"type": "repository", "name": name, "actions": rest}] if rest else [])
+        self.hub = hub
+        self.assertTrue(self.add().active)
+
+    def test_any_other_refusal_of_the_second_question_is_not_taken_for_read_only(self):
+        for status, details in ((401, "incorrect username or password"), (401, ""), (403, "denied"), (429, "insufficient scopes"),
+                                (500, "insufficient scopes"), (302, "insufficient scopes")):
+            self.act_like({"pull"}, details, status)
+            with self.assertRaises(core.AuthError, msg=(status, details)):
+                self.add()
+        self.assertEqual((self.keyring, core.list_accounts()), ({}, []))
+
+    def test_a_rejected_token_says_why_without_showing_it(self):
+        self.act_like(set(), f"incorrect username or password\n{self.HUB_TOKEN}")
+        with self.assertRaises(core.AuthError) as caught:
+            self.add()
+        self.assertIn("incorrect username or password", str(caught.exception))
+        self.assertNotIn(self.HUB_TOKEN, str(caught.exception))
 
     def test_any_other_right_is_refused_and_nothing_is_kept(self):
         for actions in (("pull", "push"), ("pull", "push", "delete"), ("delete",), ("push",), ("*",), ("pull", "*"), ("pull", "new")):
@@ -1258,7 +1326,7 @@ class DockerHubTest(unittest.TestCase):
         core.fetch_profile(account)
         for host, method, target, headers, body in self.requests:
             self.assertEqual((host, method, body), ("auth.docker.io", "GET", None))
-            self.assertTrue(target.startswith("/token?service=registry.docker.io&scope=repository%3Adana%2Fbot%3Apull"))
+            self.assertTrue(target.startswith("/token?service=registry.docker.io&scope=repository%3Adana%2Fbot%3A"))
             self.assertNotIn(self.HUB_TOKEN, target)
             self.assertTrue(headers["Authorization"].startswith("Basic "))
         source = Path(dockerhub.__file__).read_text()
